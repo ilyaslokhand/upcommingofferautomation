@@ -57,7 +57,12 @@ def get_updates(offset):
             timeout=60,
         )
     except requests.RequestException as error:
-        print("Telegram not reachable:", type(error).__name__)
+        print(
+    "Telegram not reachable:",
+    type(error).__name__,
+    str(error),
+    flush=True,
+)
         time.sleep(SECONDS_AFTER_ERROR)
         return []
 
