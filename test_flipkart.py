@@ -46,6 +46,7 @@ try:
 
         STORE_BY_HOST = {
             "dl.flipkart.com": "flipkart",
+            "www.flipkart.com": "flipkart",
             "flipkart.com": "flipkart",
         }
 
@@ -63,7 +64,10 @@ try:
 
         print("Product ID:", product_id)
 
-        clean_url = f"https://{destination_host}{urlparse(product_url).path}?pid={product_id}"
+        clean_url = (
+    f"https://www.flipkart.com"
+    f"{urlparse(product_url).path}?pid={product_id}"
+)
         print("Clean URL:", clean_url)
 
         result = {
@@ -84,7 +88,11 @@ print("-" * 60)
 print("Opening product page:", clean_url)
 
 try:
-    page_response = requests.get(clean_url, timeout=20)
+    page_response = requests.get(
+    clean_url,
+    headers={"User-Agent": "Mozilla/5.0"},
+    timeout=20,
+)
 except requests.RequestException as error:
     raise SystemExit(f"Rejected: could not open product page: {error}")
 
