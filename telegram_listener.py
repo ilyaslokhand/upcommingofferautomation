@@ -67,7 +67,12 @@ def get_updates(offset):
         return []
 
     if reply.status_code != 200:
-        print("Telegram returned status", reply.status_code)
+        print(
+        "Telegram returned status",
+        reply.status_code,
+        reply.text,
+        flush=True,
+    )
         time.sleep(SECONDS_AFTER_ERROR)
         return []
 
