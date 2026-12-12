@@ -1,0 +1,21 @@
+# Secrets
+.env
+*.env
+
+# Python environments
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Runtime/private data
+logs/
+telegram_offset.txt
+affiliate_links.json
+
+# Editor/system
+.vscode/
+Thumbs.db
+.DS_Store
