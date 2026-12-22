@@ -1,26 +1,28 @@
-import json
 import os
 import re
 import subprocess
 import sys
 import time
+import hmac
+import threading
 from datetime import datetime
 
-import requests
+from flask import Flask, request, jsonify
 from dotenv import load_dotenv
 
 load_dotenv()
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "")
+WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 
-if not TOKEN or not CHANNEL_ID:
-    raise SystemExit(
-        "TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID missing in .env"
-    )
+if not TOKEN or not CHANNEL_ID or not WEBHOOK_SECRET:
+    raise SystemExit("Required Telegram environment variables missing")
 
-SEND = "--send" in sys.argv
-OFFSET_FILE = "telegram_offset.txt"
+SEND = (
+    "--send" in sys.argv
+    or os.getenv("PUBLISH_TO_WORDPRESS", "").lower() == "true"
+)
 LOG_FOLDER = "logs"
 
 LINK_PATTERN = re.compile(
@@ -29,59 +31,9 @@ LINK_PATTERN = re.compile(
 
 MAX_LINKS_PER_POST = 3
 SECONDS_BETWEEN_LINKS = 5
-SECONDS_AFTER_ERROR = 15
 
-
-def read_offset():
-    try:
-        with open(OFFSET_FILE, encoding="utf-8") as file:
-            return int(file.read().strip())
-    except (OSError, ValueError):
-        return 0
-
-
-def save_offset(offset):
-    with open(OFFSET_FILE, "w", encoding="utf-8") as file:
-        file.write(str(offset))
-
-
-def get_updates(offset):
-    try:
-        reply = requests.get(
-            f"https://api.telegram.org/bot{TOKEN}/getUpdates",
-            params={
-                "offset": offset,
-                "timeout": 50,
-                "allowed_updates": json.dumps(["channel_post"]),
-            },
-            timeout=60,
-        )
-    except requests.RequestException as error:
-        print(
-    "Telegram not reachable:",
-    type(error).__name__,
-    str(error),
-    flush=True,
-)
-        time.sleep(SECONDS_AFTER_ERROR)
-        return []
-
-    if reply.status_code != 200:
-        print(
-        "Telegram returned status",
-        reply.status_code,
-        reply.text,
-        flush=True,
-    )
-        time.sleep(SECONDS_AFTER_ERROR)
-        return []
-
-    try:
-        data = reply.json()
-    except ValueError:
-        return []
-
-    return data.get("result", []) if data.get("ok") else []
+app = Flask(__name__)
+process_lock = threading.Lock()
 
 
 def links_in(post):
@@ -102,13 +54,7 @@ def links_in(post):
         ):
             links.append(url)
 
-    unique = []
-
-    for link in links:
-        if link not in unique:
-            unique.append(link)
-
-    return unique
+    return list(dict.fromkeys(links))
 
 
 def summary_of(result):
@@ -130,8 +76,12 @@ def summary_of(result):
         result.stdout.split("WordPress status:")[-1],
     )
 
-    if SEND and match:
-        return f"WordPress: {match.group(1)}"
+    if SEND:
+        return (
+            f"WordPress: {match.group(1)}"
+            if match
+            else "WordPress status not confirmed"
+        )
 
     return "checked OK (not sent)"
 
@@ -157,7 +107,7 @@ def process_link(link, message_id):
             timeout=300,
         )
     except subprocess.TimeoutExpired:
-        print(f"   {link} -> took too long, skipped")
+        print(f"   {link} -> took too long, skipped", flush=True)
         return
 
     os.makedirs(LOG_FOLDER, exist_ok=True)
@@ -175,79 +125,95 @@ def process_link(link, message_id):
         file.write("\n----- errors -----\n")
         file.write(result.stderr)
 
-    print(f"   {link} -> {summary_of(result)}")
+    print(f"   {link} -> {summary_of(result)}", flush=True)
 
 
 def process_post(post):
-    message_id = post.get("message_id")
+    with process_lock:
+        try:
+            message_id = post.get("message_id")
+            text = post.get("text") or post.get("caption") or ""
+
+            first_line = (
+                text.splitlines()[0][:60]
+                if text
+                else "(no text)"
+            )
+
+            print(
+                f"[{datetime.now():%H:%M:%S}] "
+                f"Message {message_id}: {first_line}",
+                flush=True,
+            )
+
+            if "#skip" in text.lower():
+                print("   skipped: #skip", flush=True)
+                return
+
+            links = links_in(post)
+
+            if not links:
+                print("   skipped: no supported Flipkart link", flush=True)
+                return
+
+            for number, link in enumerate(
+                links[:MAX_LINKS_PER_POST]
+            ):
+                if number:
+                    time.sleep(SECONDS_BETWEEN_LINKS)
+
+                process_link(link, message_id)
+
+        except Exception as error:
+            print(
+                "Error while processing:",
+                type(error).__name__,
+                error,
+                flush=True,
+            )
+
+
+@app.get("/")
+def health():
+    return jsonify({
+        "status": "online",
+        "service": "UpcomingOffer Flipkart",
+        "publish": SEND,
+    })
+
+
+@app.post("/webhook")
+def webhook():
+    secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if not hmac.compare_digest(secret, WEBHOOK_SECRET):
+        return jsonify({"error": "Unauthorized"}), 403
+
+    update = request.get_json(silent=True) or {}
+    post = update.get("channel_post")
+
+    if not post:
+        return jsonify({"ok": True})
 
     if str(post.get("chat", {}).get("id")) != CHANNEL_ID:
-        return
+        return jsonify({"ok": True})
 
-    text = post.get("text") or post.get("caption") or ""
+    threading.Thread(
+        target=process_post,
+        args=(post,),
+        daemon=True,
+    ).start()
 
-    first_line = (
-        text.splitlines()[0][:60]
-        if text
-        else "(no text)"
-    )
-
-    print(
-        f"[{datetime.now():%H:%M:%S}] "
-        f"Message {message_id}: {first_line}"
-    )
-
-    if "#skip" in text.lower():
-        print("   skipped: #skip")
-        return
-
-    links = links_in(post)
-
-    if not links:
-        print("   skipped: no supported Flipkart link")
-        return
-
-    for number, link in enumerate(
-        links[:MAX_LINKS_PER_POST]
-    ):
-        if number:
-            time.sleep(SECONDS_BETWEEN_LINKS)
-
-        process_link(link, message_id)
-
-
-def main():
-    offset = read_offset()
-
-    print(
-        "Listening to channel",
-        CHANNEL_ID,
-        "| send to WordPress:",
-        SEND,
-    )
-
-    print("Press Ctrl + C to stop.")
-
-    while True:
-        for update in get_updates(offset):
-            offset = update["update_id"] + 1
-            post = update.get("channel_post")
-
-            try:
-                if post:
-                    process_post(post)
-            except Exception as error:
-                print(
-                    "Error while processing:",
-                    type(error).__name__,
-                    error,
-                )
-
-            save_offset(offset)
+    return jsonify({"ok": True})
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("Stopped.")
+    port = int(os.getenv("PORT", "8080"))
+
+    print("Webhook server started", flush=True)
+    print("Channel:", CHANNEL_ID, flush=True)
+    print("Send to WordPress:", SEND, flush=True)
+
+    app.run(host="0.0.0.0", port=port)
