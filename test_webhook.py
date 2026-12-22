@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 response = requests.post(
-    "http://127.0.0.1:8080/webhook",
+    "https://feisty-luck-production-f4fc2f44.up.railway.app/webhook",
     headers={
         "X-Telegram-Bot-Api-Secret-Token":
             os.getenv("TELEGRAM_WEBHOOK_SECRET")
@@ -20,7 +20,7 @@ response = requests.post(
             "text": "https://fkrt.site/hK7sRyf"
         }
     },
-    timeout=10
+    timeout=60
 )
 
 print(response.status_code)

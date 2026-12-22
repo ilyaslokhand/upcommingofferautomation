@@ -832,6 +832,10 @@ if SEND_TO_WORDPRESS:
         raise SystemExit(f"Rejected: could not reach WordPress: {error}")
 
     print("WordPress status:", wp_response.status_code)
+    if not wp_response.ok:
+      raise SystemExit(
+        f"WordPress import failed: {wp_response.status_code}"
+    )
     try:
         print(json.dumps(wp_response.json(), indent=2, ensure_ascii=False))
     except ValueError:
